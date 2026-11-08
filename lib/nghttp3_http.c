@@ -39,6 +39,12 @@
 #include "nghttp3_str.h"
 #include "sfparse/sfparse.h"
 
+/* NGHTTP3_HTTP_MAX_PRIORITY_VALUELEN is the maximum length of
+   priority header field value that is parsed.  A longer value is
+   treated as a value that cannot be parsed.  This is the same limit
+   we impose against PRIORITY_UPDATE frame. */
+#define NGHTTP3_HTTP_MAX_PRIORITY_VALUELEN 8
+
 /*
  * memieq returns 1 if the data pointed by |a| of length |n| equals to
  * |b| of the same length in case-insensitive manner.  The data
@@ -397,8 +403,11 @@ static int http_request_on_header(nghttp3_http_state *http,
     /* https://tools.ietf.org/html/rfc7230#section-4.1.2: A sender
        MUST NOT generate a trailer that contains a field necessary for
        message framing (e.g., Transfer-Encoding and Content-Length),
-       ... */
-    if (trailers) {
+       ...
+
+       Also do not emit content-length for CONNECT request.
+    */
+    if (trailers || (http->flags & NGHTTP3_HTTP_FLAG_METH_CONNECT)) {
       return NGHTTP3_ERR_REMOVE_HTTP_HEADER;
     }
     if (http->content_length != -1) {
@@ -436,8 +445,9 @@ static int http_request_on_header(nghttp3_http_state *http,
 
     pri = http->pri;
 
-    if (nghttp3_http_parse_priority(&pri, nv->value->base, nv->value->len) ==
-        0) {
+    if (nv->value->len <= NGHTTP3_HTTP_MAX_PRIORITY_VALUELEN &&
+        nghttp3_http_parse_priority(&pri, nv->value->base, nv->value->len) ==
+          0) {
       http->pri = pri;
       http->flags |= NGHTTP3_HTTP_FLAG_PRIORITY;
       break;
@@ -577,7 +587,6 @@ int nghttp3_http_on_request_headers(nghttp3_http_state *http) {
         (http->flags & NGHTTP3_HTTP_FLAG__AUTHORITY) == 0) {
       return NGHTTP3_ERR_MALFORMED_HTTP_HEADER;
     }
-    http->content_length = -1;
   } else {
     if ((http->flags & NGHTTP3_HTTP_FLAG_REQ_HEADERS) !=
           NGHTTP3_HTTP_FLAG_REQ_HEADERS ||
@@ -585,13 +594,10 @@ int nghttp3_http_on_request_headers(nghttp3_http_state *http) {
          (NGHTTP3_HTTP_FLAG__AUTHORITY | NGHTTP3_HTTP_FLAG_HOST)) == 0) {
       return NGHTTP3_ERR_MALFORMED_HTTP_HEADER;
     }
-    if (http->flags & NGHTTP3_HTTP_FLAG__PROTOCOL) {
-      if ((http->flags & NGHTTP3_HTTP_FLAG_METH_CONNECT) == 0 ||
-          (http->flags & NGHTTP3_HTTP_FLAG__AUTHORITY) == 0) {
-        return NGHTTP3_ERR_MALFORMED_HTTP_HEADER;
-      }
-
-      http->content_length = -1;
+    if ((http->flags & NGHTTP3_HTTP_FLAG__PROTOCOL) &&
+        ((http->flags & NGHTTP3_HTTP_FLAG_METH_CONNECT) == 0 ||
+         (http->flags & NGHTTP3_HTTP_FLAG__AUTHORITY) == 0)) {
+      return NGHTTP3_ERR_MALFORMED_HTTP_HEADER;
     }
     if (!check_path_flags(http)) {
       return NGHTTP3_ERR_MALFORMED_HTTP_HEADER;
@@ -619,8 +625,6 @@ int nghttp3_http_on_response_headers(nghttp3_http_state *http) {
 
   if (!expect_response_body(http)) {
     http->content_length = 0;
-  } else if (http->flags & NGHTTP3_HTTP_FLAG_METH_CONNECT) {
-    http->content_length = -1;
   }
 
   return 0;
@@ -714,16 +718,19 @@ int nghttp3_check_header_name(const uint8_t *name, size_t len) {
    contains a character in [A-Z], otherwise 0. */
 static int http_check_nonempty_header_name(const uint8_t *name, size_t len) {
   const uint8_t *last;
-  int rv;
+  int rv = 1;
 
   for (last = name + len; name != last; ++name) {
-    rv = VALID_HD_NAME_CHARS[*name];
-    if (rv != 1) {
-      return rv;
+    switch (VALID_HD_NAME_CHARS[*name]) {
+    case -1:
+      return -1;
+    case 0:
+      rv = 0;
+      break;
     }
   }
 
-  return 1;
+  return rv;
 }
 
 static const int8_t VALID_HD_VALUE_CHARS[256] = {

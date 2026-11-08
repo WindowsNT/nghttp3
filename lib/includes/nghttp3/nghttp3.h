@@ -246,6 +246,13 @@ typedef uint64_t nghttp3_duration;
 /**
  * @macro
  *
+ * :macro:`NGHTTP3_ERR_MAX_FIELD_SECTION_SIZE_EXCEEDED` indicates that
+ * the incoming field block exceeds max_field_section_size limit.
+ */
+#define NGHTTP3_ERR_MAX_FIELD_SECTION_SIZE_EXCEEDED -113
+/**
+ * @macro
+ *
  * :macro:`NGHTTP3_ERR_QPACK_DECOMPRESSION_FAILED` indicates that a
  * QPACK decompression failed.
  */
@@ -1388,6 +1395,20 @@ NGHTTP3_EXTERN size_t nghttp3_qpack_encoder_get_num_blocked_streams2(
   const nghttp3_qpack_encoder *encoder);
 
 /**
+ * @function
+ *
+ * `nghttp3_qpack_encoder_set_max_concurrent_streams` tells |encoder|
+ * the maximum number of concurrent request streams that |encoder|
+ * encodes QPACK field block concurrently.  This limits the number of
+ * streams that waits for acknowledgement from the decoder.
+ *
+ * .. version-added:: 1.20.0
+ */
+NGHTTP3_EXTERN void
+nghttp3_qpack_encoder_set_max_concurrent_streams(nghttp3_qpack_encoder *encoder,
+                                                 size_t max_concurrent_streams);
+
+/**
  * @struct
  *
  * :type:`nghttp3_qpack_stream_context` is a decoder context for an
@@ -1698,10 +1719,9 @@ nghttp3_qpack_decoder_set_max_dtable_capacity(nghttp3_qpack_decoder *decoder,
  * @function
  *
  * `nghttp3_qpack_decoder_set_max_concurrent_streams` tells |decoder|
- * the maximum number of concurrent streams that a remote endpoint can
- * open, including both bidirectional and unidirectional streams which
- * potentially receive QPACK encoded HEADERS frame.  This value is
- * used as a hint to limit the length of decoder stream.
+ * the maximum number of concurrent request streams that |decoder|
+ * decodes QPACK field block concurrently.  This value is used as a
+ * hint to limit the length of decoder stream.
  */
 NGHTTP3_EXTERN void
 nghttp3_qpack_decoder_set_max_concurrent_streams(nghttp3_qpack_decoder *decoder,
@@ -1808,8 +1828,7 @@ typedef struct nghttp3_conn nghttp3_conn;
 typedef struct nghttp3_settings {
   /**
    * :member:`max_field_section_size` specifies the maximum header
-   * section (block) size.  nghttp3 library does not enforce this
-   * limit.  Applications are responsible for imposing their own
+   * section (block) size.  Applications should also impose their own
    * limits to protect against resource exhaustion.  See
    * https://datatracker.ietf.org/doc/html/rfc9114#section-4.2.2 for
    * details.
@@ -3108,6 +3127,8 @@ typedef struct nghttp3_data_reader {
  *     Stream has already been opened.
  * :macro:`NGHTTP3_ERR_NOMEM`
  *     Out of memory.
+ * :macro:`NGHTTP3_ERR_INVALID_ARGUMENT`
+ *     The required memory for |nva| of length |nvlen| is too large.
  */
 NGHTTP3_EXTERN int nghttp3_conn_submit_request(
   nghttp3_conn *conn, int64_t stream_id, const nghttp3_nv *nva, size_t nvlen,
@@ -3127,6 +3148,8 @@ NGHTTP3_EXTERN int nghttp3_conn_submit_request(
  *     Stream not found
  * :macro:`NGHTTP3_ERR_NOMEM`
  *     Out of memory.
+ * :macro:`NGHTTP3_ERR_INVALID_ARGUMENT`
+ *     The required memory for |nva| of length |nvlen| is too large.
  */
 NGHTTP3_EXTERN int nghttp3_conn_submit_info(nghttp3_conn *conn,
                                             int64_t stream_id,
@@ -3149,6 +3172,8 @@ NGHTTP3_EXTERN int nghttp3_conn_submit_info(nghttp3_conn *conn,
  *     Stream not found
  * :macro:`NGHTTP3_ERR_NOMEM`
  *     Out of memory.
+ * :macro:`NGHTTP3_ERR_INVALID_ARGUMENT`
+ *     The required memory for |nva| of length |nvlen| is too large.
  */
 NGHTTP3_EXTERN int nghttp3_conn_submit_response(nghttp3_conn *conn,
                                                 int64_t stream_id,
@@ -3173,6 +3198,8 @@ NGHTTP3_EXTERN int nghttp3_conn_submit_response(nghttp3_conn *conn,
  *     Application has already submitted fin to stream.
  * :macro:`NGHTTP3_ERR_NOMEM`
  *     Out of memory.
+ * :macro:`NGHTTP3_ERR_INVALID_ARGUMENT`
+ *     The required memory for |nva| of length |nvlen| is too large.
  */
 NGHTTP3_EXTERN int nghttp3_conn_submit_trailers(nghttp3_conn *conn,
                                                 int64_t stream_id,

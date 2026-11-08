@@ -77,6 +77,7 @@ static const MunitTest tests[] = {
   munit_void_test(test_nghttp3_conn_is_stream_flushed),
   munit_void_test(test_nghttp3_conn_close_stream),
   munit_void_test(test_nghttp3_conn_close_stream2),
+  munit_void_test(test_nghttp3_conn_max_field_section_size),
   munit_test_end(),
 };
 
@@ -2175,6 +2176,12 @@ void test_nghttp3_conn_http_resp_header(void) {
     MAKE_NV(":status", "200"),
     MAKE_NV("Cookie", "foo=bar"),
   };
+  /* response header contains a name that contains upper-cased char
+     after invalid char. */
+  static const nghttp3_nv upcasenameafterbadchar_resnv[] = {
+    MAKE_NV(":status", "200"),
+    MAKE_NV("cookie A", "foo=bar"),
+  };
   /* response header contains status code that includes the leading
      zero. */
   static const nghttp3_nv lzstatus_resnv[] = {
@@ -2219,6 +2226,9 @@ void test_nghttp3_conn_http_resp_header(void) {
                          nghttp3_arraylen(emptynamepseudo_resnv),
                          NGHTTP3_ERR_MALFORMED_HTTP_HEADER);
   check_http_resp_header(upcasename_resnv, nghttp3_arraylen(upcasename_resnv),
+                         NGHTTP3_ERR_MALFORMED_HTTP_HEADER);
+  check_http_resp_header(upcasenameafterbadchar_resnv,
+                         nghttp3_arraylen(upcasenameafterbadchar_resnv),
                          NGHTTP3_ERR_MALFORMED_HTTP_HEADER);
   check_http_resp_header(lzstatus_resnv, nghttp3_arraylen(lzstatus_resnv),
                          NGHTTP3_ERR_MALFORMED_HTTP_HEADER);
@@ -3535,6 +3545,10 @@ void test_nghttp3_conn_http_ignore_content_length(void) {
     MAKE_NV(":status", "200"),
     MAKE_NV("content-length", "0"),
   };
+  static const nghttp3_nv cl_404_resnv[] = {
+    MAKE_NV(":status", "404"),
+    MAKE_NV("content-length", "100"),
+  };
   int rv;
   nghttp3_stream *stream;
 
@@ -3620,6 +3634,36 @@ void test_nghttp3_conn_http_ignore_content_length(void) {
 
   assert_ptrdiff((nghttp3_ssize)nghttp3_buf_len(&buf), ==, sconsumed);
   assert_int64(-1, ==, stream->rx.http.content_length);
+
+  rv = nghttp3_conn_close_stream(conn, 0, NGHTTP3_H3_NO_ERROR);
+
+  assert_int(0, ==, rv);
+
+  nghttp3_conn_del(conn);
+  nghttp3_qpack_encoder_free(&qenc);
+
+  /* Content-Length in non-2xx response to CONNECT is not ignored */
+  nghttp3_buf_reset(&buf);
+  nghttp3_qpack_encoder_init(&qenc, 0, NGHTTP3_TEST_MAP_SEED, mem);
+
+  fr.headers = (nghttp3_frame_headers){
+    .type = NGHTTP3_FRAME_HEADERS,
+    .nva = (nghttp3_nv *)cl_404_resnv,
+    .nvlen = nghttp3_arraylen(cl_404_resnv),
+  };
+
+  nghttp3_write_frame_qpack(&buf, &qenc, 0, &fr);
+
+  setup_default_client(&conn);
+  nghttp3_conn_create_stream(conn, &stream, 0);
+  stream->rx.hstate = NGHTTP3_HTTP_STATE_RESP_INITIAL;
+  stream->rx.http.flags |= NGHTTP3_HTTP_FLAG_METH_CONNECT;
+
+  sconsumed = nghttp3_conn_read_stream2(conn, 0, buf.pos, nghttp3_buf_len(&buf),
+                                        /* fin = */ 0, 0);
+
+  assert_ptrdiff((nghttp3_ssize)nghttp3_buf_len(&buf), ==, sconsumed);
+  assert_int64(100, ==, stream->rx.http.content_length);
 
   rv = nghttp3_conn_close_stream(conn, 0, NGHTTP3_H3_NO_ERROR);
 
@@ -5255,6 +5299,13 @@ void test_nghttp3_conn_request_priority(void) {
     MAKE_NV(":scheme", "https"),   MAKE_NV(":method", "GET"),
     MAKE_NV("priority", "u=5, i"), MAKE_NV("priority", "i, u=x"),
   };
+  static const nghttp3_nv toolongpri_nva[] = {
+    MAKE_NV(":path", "/"),
+    MAKE_NV(":authority", "example.com"),
+    MAKE_NV(":scheme", "https"),
+    MAKE_NV(":method", "GET"),
+    MAKE_NV("priority", "u=5, i, a"),
+  };
 
   nghttp3_buf_wrap_init(&buf, rawbuf, sizeof(rawbuf));
 
@@ -5325,6 +5376,49 @@ void test_nghttp3_conn_request_priority(void) {
     .type = NGHTTP3_FRAME_HEADERS,
     .nva = (nghttp3_nv *)badpri_nva,
     .nvlen = nghttp3_arraylen(badpri_nva),
+  };
+
+  nghttp3_write_frame_qpack(&buf, &qenc, 0, &fr);
+
+  nconsumed = nghttp3_conn_read_stream2(conn, 0, buf.pos, nghttp3_buf_len(&buf),
+                                        /* fin = */ 1, 0);
+
+  assert_ptrdiff((nghttp3_ssize)nghttp3_buf_len(&buf), ==, nconsumed);
+
+  stream = nghttp3_conn_find_stream(conn, 0);
+
+  assert_not_null(stream);
+  assert_uint32(NGHTTP3_DEFAULT_URGENCY, ==, stream->node.pri.urgency);
+  assert_uint8(0, ==, stream->node.pri.inc);
+
+  nghttp3_qpack_encoder_free(&qenc);
+  nghttp3_conn_del(conn);
+
+  /* Too long priority in request */
+  nghttp3_buf_reset(&buf);
+  setup_default_server(&conn);
+  nghttp3_conn_set_max_client_streams_bidi(conn, 1);
+  nghttp3_qpack_encoder_init(&qenc, 0, NGHTTP3_TEST_MAP_SEED, mem);
+
+  buf.last = nghttp3_put_uvarint(buf.last, NGHTTP3_STREAM_TYPE_CONTROL);
+
+  fr.settings = (nghttp3_frame_settings){
+    .type = NGHTTP3_FRAME_SETTINGS,
+  };
+
+  nghttp3_write_frame(&buf, &fr);
+
+  nconsumed = nghttp3_conn_read_stream2(conn, 2, buf.pos, nghttp3_buf_len(&buf),
+                                        /* fin = */ 0, 0);
+
+  assert_ptrdiff((nghttp3_ssize)nghttp3_buf_len(&buf), ==, nconsumed);
+
+  nghttp3_buf_reset(&buf);
+
+  fr.headers = (nghttp3_frame_headers){
+    .type = NGHTTP3_FRAME_HEADERS,
+    .nva = (nghttp3_nv *)toolongpri_nva,
+    .nvlen = nghttp3_arraylen(toolongpri_nva),
   };
 
   nghttp3_write_frame_qpack(&buf, &qenc, 0, &fr);
@@ -7316,5 +7410,69 @@ void test_nghttp3_conn_close_stream2(void) {
   assert_int64(0, ==, ud.stream_close.stream_id);
   assert_uint64(NGHTTP3_H3_INTERNAL_ERROR, ==, ud.stream_close.app_error_code);
 
+  nghttp3_conn_del(conn);
+}
+
+void test_nghttp3_conn_max_field_section_size(void) {
+  static const nghttp3_callbacks callbacks = {
+    .stop_sending = stop_sending,
+    .reset_stream = reset_stream,
+  };
+  const nghttp3_mem *mem = nghttp3_mem_default();
+  nghttp3_conn *conn;
+  nghttp3_qpack_encoder qenc;
+  uint8_t rawbuf[4096];
+  nghttp3_buf buf;
+  nghttp3_settings settings;
+  conn_options opts;
+  userdata ud;
+  nghttp3_ssize sconsumed;
+  nghttp3_frame fr;
+  nghttp3_stream *stream;
+
+  nghttp3_buf_wrap_init(&buf, rawbuf, sizeof(rawbuf));
+
+  nghttp3_settings_default(&settings);
+  settings.max_field_section_size = 12 + 32;
+
+  opts = (conn_options){
+    .callbacks = &callbacks,
+    .settings = &settings,
+    .user_data = &ud,
+  };
+
+  setup_default_server_with_options(&conn, opts);
+  nghttp3_conn_set_max_client_streams_bidi(conn, 1);
+
+  nghttp3_qpack_encoder_init(&qenc, 0, NGHTTP3_TEST_MAP_SEED, mem);
+
+  fr.headers = (nghttp3_frame_headers){
+    .type = NGHTTP3_FRAME_HEADERS,
+    .nva = (nghttp3_nv *)req_nva,
+    .nvlen = nghttp3_arraylen(req_nva),
+  };
+
+  nghttp3_write_frame_qpack(&buf, &qenc, 0, &fr);
+
+  ud = (userdata){0};
+  sconsumed = nghttp3_conn_read_stream2(conn, 0, buf.pos, nghttp3_buf_len(&buf),
+                                        /* fin = */ 0, 0);
+
+  assert_ptrdiff((nghttp3_ssize)nghttp3_buf_len(&buf), ==, sconsumed);
+  assert_size(1, ==, ud.stop_sending_cb.ncalled);
+  assert_int64(0, ==, ud.stop_sending_cb.stream_id);
+  assert_uint64(NGHTTP3_H3_EXCESSIVE_LOAD, ==,
+                ud.stop_sending_cb.app_error_code);
+  assert_size(1, ==, ud.reset_stream_cb.ncalled);
+  assert_int64(0, ==, ud.reset_stream_cb.stream_id);
+  assert_uint64(NGHTTP3_H3_EXCESSIVE_LOAD, ==,
+                ud.stop_sending_cb.app_error_code);
+
+  stream = nghttp3_conn_find_stream(conn, 0);
+
+  assert_not_null(stream);
+  assert_int(NGHTTP3_REQ_STREAM_STATE_IGN_REST, ==, stream->rstate.state);
+
+  nghttp3_qpack_encoder_free(&qenc);
   nghttp3_conn_del(conn);
 }
