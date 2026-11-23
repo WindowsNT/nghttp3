@@ -726,8 +726,9 @@ NGHTTP3_EXTERN void nghttp3_buf_init(nghttp3_buf *buf);
  * @function
  *
  * `nghttp3_buf_free` frees resources allocated for |buf| using |mem|
- * as memory allocator.  :member:`buf->begin <nghttp3_buf.begin>` must
- * be a heap buffer allocated by |mem|.
+ * as memory allocator.  If :member:`buf->begin <nghttp3_buf.begin>`
+ * points to any memory that is not initialized by `nghttp3_buf_init`,
+ * it must be a heap buffer allocated by |mem|.
  */
 NGHTTP3_EXTERN void nghttp3_buf_free(nghttp3_buf *buf, const nghttp3_mem *mem);
 
@@ -1281,13 +1282,15 @@ NGHTTP3_EXTERN void nghttp3_qpack_encoder_del(nghttp3_qpack_encoder *encoder);
  * written.  An application should write |pbuf| and |rbuf| to the
  * request stream in this order.
  *
- * The buffer pointed by |pbuf|, |rbuf|, and |ebuf| can be empty
- * buffer.  It is fine to pass a buffer initialized by
- * `nghttp3_buf_init(buf) <nghttp3_buf_init>`.  This function
- * allocates memory for these buffers as necessary.  In particular, it
- * frees and expands buffer if the current capacity of buffer is not
- * enough.  If :member:`nghttp3_buf.begin` of any buffer is not NULL,
- * it must be allocated by the same memory allocator passed to
+ * The buffer pointed by |pbuf|, |rbuf|, and |ebuf| must be
+ * initialized by `nghttp3_buf_init`.  Avoid initializing it with zero
+ * values.  Any caller-supplied backing storage must come from the
+ * allocator passed to `nghttp3_qpack_encoder_new`.  This function
+ * allocates memory for these buffers as necessary if it needs more
+ * space in the buffer.  In particular, it frees and expands buffer if
+ * the current capacity of buffer is not enough.  Any dynamically
+ * allocated memory pointed by :member:`nghttp3_buf.begin` must be
+ * allocated by the same memory allocator passed to
  * `nghttp3_qpack_encoder_new`.
  *
  * This function returns 0 if it succeeds, or one of the following
@@ -2897,6 +2900,8 @@ NGHTTP3_EXTERN int nghttp3_conn_is_stream_writable2(const nghttp3_conn *conn,
  * further write operation to stream identified by |stream_id| is
  * prohibited.  This works like `nghttp3_conn_block_stream`, but it
  * cannot be unblocked by `nghttp3_conn_unblock_stream`.
+ *
+ * This function must not be called from any nghttp3 callbacks.
  */
 NGHTTP3_EXTERN void nghttp3_conn_shutdown_stream_write(nghttp3_conn *conn,
                                                        int64_t stream_id);
@@ -2915,6 +2920,8 @@ NGHTTP3_EXTERN void nghttp3_conn_shutdown_stream_write(nghttp3_conn *conn,
  *
  * This function does not fail if a stream denoted by |stream_id| is
  * not found, although it may fail with the other reasons.
+ *
+ * This function must not be called from any nghttp3 callbacks.
  *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
@@ -2953,6 +2960,8 @@ NGHTTP3_EXTERN int nghttp3_conn_resume_stream(nghttp3_conn *conn,
  * identified by |stream_id| has been closed.  QUIC application error
  * code |app_error_code| is the reason of the closure.
  *
+ * This function must not be called from any nghttp3 callbacks.
+ *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
  *
@@ -2960,6 +2969,8 @@ NGHTTP3_EXTERN int nghttp3_conn_resume_stream(nghttp3_conn *conn,
  *     Stream not found.
  * :macro:`NGHTTP3_ERR_H3_CLOSED_CRITICAL_STREAM`
  *     A critical stream is closed.
+ * :macro:`NGHTTP3_ERR_NOMEM`
+ *     Out of memory.
  * :macro:`NGHTTP3_ERR_CALLBACK_FAILURE`
  *     User callback failed
  *
@@ -2986,6 +2997,8 @@ NGHTTP3_EXTERN int nghttp3_conn_close_stream(nghttp3_conn *conn,
  * :member:`nghttp3_callbacks.stream_close2` to
  * :member:`nghttp3_callbacks.stream_close`.
  *
+ * This function must not be called from any nghttp3 callbacks.
+ *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
  *
@@ -2993,6 +3006,8 @@ NGHTTP3_EXTERN int nghttp3_conn_close_stream(nghttp3_conn *conn,
  *     Stream not found.
  * :macro:`NGHTTP3_ERR_H3_CLOSED_CRITICAL_STREAM`
  *     A critical stream is closed.
+ * :macro:`NGHTTP3_ERR_NOMEM`
+ *     Out of memory.
  * :macro:`NGHTTP3_ERR_CALLBACK_FAILURE`
  *     User callback failed
  *
@@ -3052,10 +3067,9 @@ nghttp3_conn_set_max_client_streams_bidi(nghttp3_conn *conn,
  * @function
  *
  * `nghttp3_conn_set_max_concurrent_streams` tells |conn| the maximum
- * number of concurrent streams that a remote endpoint can open,
- * including both bidirectional and unidirectional streams which
- * potentially receive QPACK encoded HEADERS frame.  This value is
- * used as a hint to limit the internal resource consumption.
+ * number of concurrent bidirectional streams that a client can open.
+ * This value is used as a hint to limit the internal resource
+ * consumption.
  */
 NGHTTP3_EXTERN void
 nghttp3_conn_set_max_concurrent_streams(nghttp3_conn *conn,
@@ -3128,7 +3142,8 @@ typedef struct nghttp3_data_reader {
  * :macro:`NGHTTP3_ERR_NOMEM`
  *     Out of memory.
  * :macro:`NGHTTP3_ERR_INVALID_ARGUMENT`
- *     The required memory for |nva| of length |nvlen| is too large.
+ *     The required memory for |nva| of length |nvlen| is too large;
+ *     or |nvlen| == 0.
  */
 NGHTTP3_EXTERN int nghttp3_conn_submit_request(
   nghttp3_conn *conn, int64_t stream_id, const nghttp3_nv *nva, size_t nvlen,
@@ -3173,7 +3188,8 @@ NGHTTP3_EXTERN int nghttp3_conn_submit_info(nghttp3_conn *conn,
  * :macro:`NGHTTP3_ERR_NOMEM`
  *     Out of memory.
  * :macro:`NGHTTP3_ERR_INVALID_ARGUMENT`
- *     The required memory for |nva| of length |nvlen| is too large.
+ *     The required memory for |nva| of length |nvlen| is too large;
+ *     or |nvlen| == 0.
  */
 NGHTTP3_EXTERN int nghttp3_conn_submit_response(nghttp3_conn *conn,
                                                 int64_t stream_id,
@@ -3213,6 +3229,9 @@ NGHTTP3_EXTERN int nghttp3_conn_submit_trailers(nghttp3_conn *conn,
  * to stop creating new stream.  After a couple of RTTs later, call
  * `nghttp3_conn_shutdown` to start graceful shutdown.
  *
+ * This function does nothing if `nghttp3_conn_shutdown` has been
+ * called.
+ *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
  *
@@ -3229,6 +3248,8 @@ NGHTTP3_EXTERN int nghttp3_conn_submit_shutdown_notice(nghttp3_conn *conn);
  * RTTs.  After calling this function, the local endpoint starts
  * rejecting new incoming streams.  The existing streams are processed
  * normally.  See also `nghttp3_conn_is_drained`.
+ *
+ * Calling this function more than once does nothing, and returns 0.
  *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
