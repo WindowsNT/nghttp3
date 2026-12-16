@@ -60,6 +60,11 @@
    the dynamic table. */
 #define NGHTTP3_MAX_QENC_UNACKED_BYTES 16384
 
+/* NGHTTP3_MAX_CTRL_UNACKED_BYTES is the number of bytes buffered in
+   the control stream, and not yet acknowledged by a remote endpoint,
+   at which new stream data is not serialized. */
+#define NGHTTP3_MAX_CTRL_UNACKED_BYTES 16384
+
 /* NGHTTP3_STREAM_MIN_WRITELEN is the minimum length of write to cause
    the stream to reschedule. */
 #define NGHTTP3_STREAM_MIN_WRITELEN 800
@@ -147,6 +152,9 @@ typedef struct nghttp3_stream_read_state {
 /* NGHTTP3_STREAM_FLAG_PRIORITY_UPDATE_RECVED indicates that server
    received PRIORITY_UPDATE frame for this stream. */
 #define NGHTTP3_STREAM_FLAG_PRIORITY_UPDATE_RECVED 0x0800U
+/* NGHTTP3_STREAM_FLAG_SEND_PRIORITY_UPDATE indicates that the stream
+   needs to send PRIORITY_UPDATE frame. */
+#define NGHTTP3_STREAM_FLAG_SEND_PRIORITY_UPDATE 0x1000U
 
 typedef enum nghttp3_stream_http_state {
   NGHTTP3_HTTP_STATE_NONE,
@@ -219,6 +227,7 @@ struct nghttp3_stream {
       nghttp3_objalloc *stream_objalloc;
       nghttp3_tnode node;
       nghttp3_pq_entry qpack_blocked_pe;
+      nghttp3_pq_entry qenc_blocked_pe;
       nghttp3_stream_callbacks callbacks;
       nghttp3_ringbuf frq;
       nghttp3_ringbuf chunks;
@@ -227,6 +236,8 @@ struct nghttp3_stream {
          stream is blocked by QPACK decoder. */
       nghttp3_ringbuf inq;
       nghttp3_qpack_stream_context qpack_sctx;
+      nghttp3_stream **strmq_prev;
+      nghttp3_stream *strmq_next;
       /* field_blocklen is the sum of the decoded field name and value
          length. */
       size_t field_blocklen;
@@ -250,6 +261,20 @@ struct nghttp3_stream {
 
       struct {
         uint64_t offset;
+        /* pri contains priority update for client */
+        struct {
+          /* data is the pointer to the data that is sent in
+             PRIORITY_UPDATE frame */
+          uint8_t *data;
+          /* datalen is the length of data. */
+          size_t datalen;
+        } pri;
+        struct {
+          /* required_qenc_write_offset is the write offset of QPACK
+             encoder stream that the last field block of this stream
+             depends on. */
+          uint64_t required_qenc_write_offset;
+        } qpack;
       } tx;
 
       struct {
@@ -305,6 +330,11 @@ nghttp3_ssize nghttp3_read_varint(nghttp3_varint_read_state *rvint,
 int nghttp3_stream_frq_emplace(nghttp3_stream *stream, nghttp3_frame **pfr);
 
 int nghttp3_stream_fill_outq(nghttp3_stream *stream);
+
+int nghttp3_stream_ctrl_fill_outq(nghttp3_stream *stream);
+
+nghttp3_ssize nghttp3_stream_ctrl_fill_outq_update_priority(
+  nghttp3_stream *stream, const nghttp3_frame_priority_update *fr);
 
 int nghttp3_stream_write_stream_type(nghttp3_stream *stream);
 
@@ -378,7 +408,11 @@ int nghttp3_stream_require_schedule(const nghttp3_stream *stream);
 int nghttp3_stream_buffer_data(nghttp3_stream *stream, const uint8_t *src,
                                size_t srclen);
 
+int nghttp3_stream_shrink_buffered_data(nghttp3_stream *stream);
+
 size_t nghttp3_stream_get_buffered_datalen(nghttp3_stream *stream);
+
+int nghttp3_stream_buffered_data_empty(const nghttp3_stream *stream);
 
 int nghttp3_stream_ensure_qpack_stream_context(nghttp3_stream *stream);
 
@@ -388,6 +422,12 @@ int nghttp3_stream_transit_rx_http_state(nghttp3_stream *stream,
                                          nghttp3_stream_http_event event);
 
 int nghttp3_stream_empty_headers_allowed(const nghttp3_stream *stream);
+
+/*
+ * nghttp3_stream_get_write_offset returns the offset of data that is
+ * written to the underlying QUIC stack.
+ */
+uint64_t nghttp3_stream_get_write_offset(const nghttp3_stream *stream);
 
 /*
  * nghttp3_stream_uni returns nonzero if stream identified by

@@ -1403,7 +1403,8 @@ NGHTTP3_EXTERN size_t nghttp3_qpack_encoder_get_num_blocked_streams2(
  * `nghttp3_qpack_encoder_set_max_concurrent_streams` tells |encoder|
  * the maximum number of concurrent request streams that |encoder|
  * encodes QPACK field block concurrently.  This limits the number of
- * streams that waits for acknowledgement from the decoder.
+ * field sections, and thus streams, that wait for acknowledgement
+ * from the decoder.
  *
  * .. version-added:: 1.20.0
  */
@@ -2887,6 +2888,8 @@ NGHTTP3_EXTERN int nghttp3_conn_is_stream_writable(nghttp3_conn *conn,
  *   :type:`nghttp3_read_data_callback`); or,
  * - the stream is half-closed local (e.g.,
  *   `nghttp3_conn_shutdown_stream_write` is called).
+ * - QPACK encoder stream data that this stream depends on is not
+ *   written yet.
  *
  * .. version-added:: 1.16.0
  */
@@ -3546,6 +3549,11 @@ NGHTTP3_EXTERN int nghttp3_conn_is_drained2(const nghttp3_conn *conn);
 /**
  * @function
  *
+ * .. warning::
+ *
+ *   .. version-deprecated:: 1.20.0
+ *     Use `nghttp3_pri_parse_priority2` instead.
+ *
  * `nghttp3_pri_parse_priority` parses Priority header field value
  * pointed by |value| of length |len|, and stores the result in the
  * object pointed by |dest|.  Priority header field is defined in
@@ -3565,6 +3573,42 @@ NGHTTP3_EXTERN int nghttp3_pri_parse_priority_versioned(int pri_version,
                                                         nghttp3_pri *dest,
                                                         const uint8_t *value,
                                                         size_t len);
+
+/**
+ * @function
+ *
+ * `nghttp3_pri_parse_priority2` parses Priority header field value
+ * pointed by |value| of length |len|, and stores the result in the
+ * object pointed by |dest|.  Priority header field is defined in
+ * :rfc:`9218`.
+ *
+ * This function does not initialize the object pointed by |dest|
+ * before storing the result.  If any invalid value is found in ``u``
+ * or it is not of type integer, |ini|->urgency is assigned to
+ * :member:`dest->urgency <nghttp3_pri.urgency>`.  Likewise, if ``i``
+ * is not of type boolean, |ini|->inc is assigned to
+ * :member:`dest->inc <nghttp3_pri.inc>`.
+ *
+ * When parsing Priority field, first initialize |*dest| with |*ini|.
+ * When calling this function multiple times (e.g., multiple Priority
+ * fields), keep using |dest| without initializing it in 2nd or later
+ * invocation of this function.  That is initialize |dest| just once,
+ * and keep using the same |ini|.  |dest| and |ini| must not point to
+ * the same object.
+ *
+ * This function returns 0 if it succeeds, or one of the following
+ * negative error codes:
+ *
+ * :macro:`NGHTTP3_ERR_INVALID_ARGUMENT`
+ *     Failed to parse the header field value.
+ *
+ * .. version-added:: 1.20.0
+ */
+NGHTTP3_EXTERN int nghttp3_pri_parse_priority2_versioned(int pri_version,
+                                                         nghttp3_pri *dest,
+                                                         const nghttp3_pri *ini,
+                                                         const uint8_t *value,
+                                                         size_t len);
 
 /**
  * @macrosection
@@ -3763,6 +3807,15 @@ NGHTTP3_EXTERN size_t nghttp3_put_uvarintlen(uint64_t n);
 #define nghttp3_pri_parse_priority(DEST, VALUE, LEN)                           \
   nghttp3_pri_parse_priority_versioned(NGHTTP3_PRI_VERSION, (DEST), (VALUE),   \
                                        (LEN))
+
+/*
+ * `nghttp3_pri_parse_priority2` is a wrapper around
+ * `nghttp3_pri_parse_priority2_versioned` to set the correct struct
+ * version.
+ */
+#define nghttp3_pri_parse_priority2(DEST, INI, VALUE, LEN)                     \
+  nghttp3_pri_parse_priority2_versioned(NGHTTP3_PRI_VERSION, (DEST), (INI),    \
+                                        (VALUE), (LEN))
 
 #ifdef __cplusplus
 }

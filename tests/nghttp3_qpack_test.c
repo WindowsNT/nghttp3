@@ -38,6 +38,7 @@ static const MunitTest tests[] = {
   munit_void_test(test_nghttp3_qpack_encoder_encode_indexing_strat_eager),
   munit_void_test(test_nghttp3_qpack_encoder_encode_large_absidx),
   munit_void_test(test_nghttp3_qpack_encoder_still_blocked),
+  munit_void_test(test_nghttp3_qpack_encoder_unacked_field_sections),
   munit_void_test(test_nghttp3_qpack_encoder_set_dtable_cap),
   munit_void_test(test_nghttp3_qpack_encoder_write_field_section_prefix),
   munit_void_test(test_nghttp3_qpack_encoder_unacked_entry),
@@ -48,7 +49,6 @@ static const MunitTest tests[] = {
   munit_void_test(test_nghttp3_qpack_decoder_reconstruct_ricnt),
   munit_void_test(test_nghttp3_qpack_decoder_read_encoder),
   munit_void_test(test_nghttp3_qpack_decoder_read_request),
-  munit_void_test(test_nghttp3_qpack_encoder_read_decoder),
   munit_void_test(test_nghttp3_qpack_stream_context_reset),
   munit_test_end(),
 };
@@ -640,6 +640,71 @@ void test_nghttp3_qpack_encoder_still_blocked(void) {
 
   assert_size(0, ==, nghttp3_qpack_encoder_get_num_blocked_streams2(&enc));
   assert_null(nghttp3_qpack_encoder_find_stream(&enc, 0));
+
+  nghttp3_qpack_encoder_free(&enc);
+  nghttp3_buf_free(&ebuf, mem);
+  nghttp3_buf_free(&rbuf, mem);
+  nghttp3_buf_free(&pbuf, mem);
+}
+
+void test_nghttp3_qpack_encoder_unacked_field_sections(void) {
+  const nghttp3_mem *mem = nghttp3_mem_default();
+  nghttp3_qpack_encoder enc;
+  static const nghttp3_nv nva[] = {
+    MAKE_NV(":status", "103"),
+    MAKE_NV("link", "foo"),
+  };
+  int rv;
+  nghttp3_buf pbuf, rbuf, ebuf;
+  nghttp3_qpack_stream *stream;
+  size_t i;
+
+  nghttp3_buf_init(&pbuf);
+  nghttp3_buf_init(&rbuf);
+  nghttp3_buf_init(&ebuf);
+  nghttp3_qpack_encoder_init(&enc, 4096, NGHTTP3_TEST_MAP_SEED, mem);
+
+  nghttp3_qpack_encoder_set_max_blocked_streams(&enc, 1);
+  nghttp3_qpack_encoder_set_max_dtable_capacity(&enc, 4096);
+  nghttp3_qpack_encoder_set_max_concurrent_streams(&enc, 2);
+
+  /* A single stream carries many field sections, and none of them is
+     acknowledged.  The number of field sections that encoder tracks
+     must not exceed the limit. */
+  for (i = 0; i < 5; ++i) {
+    rv = nghttp3_qpack_encoder_encode(&enc, &pbuf, &rbuf, &ebuf, 0, nva,
+                                      nghttp3_arraylen(nva));
+
+    assert_int(0, ==, rv);
+  }
+
+  stream = nghttp3_qpack_encoder_find_stream(&enc, 0);
+
+  assert_not_null(stream);
+  assert_size(2, ==, nghttp3_ringbuf_len(&stream->refs));
+  assert_size(2, ==, nghttp3_pq_size(&enc.min_cnts));
+
+  /* Another stream cannot use dynamic table either. */
+  rv = nghttp3_qpack_encoder_encode(&enc, &pbuf, &rbuf, &ebuf, 4, nva,
+                                    nghttp3_arraylen(nva));
+
+  assert_int(0, ==, rv);
+  assert_null(nghttp3_qpack_encoder_find_stream(&enc, 4));
+  assert_size(2, ==, nghttp3_pq_size(&enc.min_cnts));
+
+  /* Acknowledging a field section makes room for another one. */
+  rv = nghttp3_qpack_encoder_ack_header(&enc, 0);
+
+  assert_int(0, ==, rv);
+  assert_size(1, ==, nghttp3_ringbuf_len(&stream->refs));
+  assert_size(1, ==, nghttp3_pq_size(&enc.min_cnts));
+
+  rv = nghttp3_qpack_encoder_encode(&enc, &pbuf, &rbuf, &ebuf, 0, nva,
+                                    nghttp3_arraylen(nva));
+
+  assert_int(0, ==, rv);
+  assert_size(2, ==, nghttp3_ringbuf_len(&stream->refs));
+  assert_size(2, ==, nghttp3_pq_size(&enc.min_cnts));
 
   nghttp3_qpack_encoder_free(&enc);
   nghttp3_buf_free(&ebuf, mem);
@@ -1539,6 +1604,28 @@ void test_nghttp3_qpack_decoder_read_encoder(void) {
   nghttp3_buf_free(&ebuf, mem);
   nghttp3_buf_free(&rbuf, mem);
   nghttp3_buf_free(&pbuf, mem);
+
+  /* See variable cleared if a stream is cancelled. */
+  nghttp3_qpack_decoder_init(&dec, 4096, 1, mem);
+
+  for (i = 0; i < NGHTTP3_QPACK_MAX_ENCODERLEN; ++i) {
+    nread = nghttp3_qpack_decoder_read_encoder(&dec, &b, 1);
+
+    assert_ptrdiff(1, ==, nread);
+    assert_size(i + 1, ==, dec.uninterrupted_encoderlen);
+  }
+
+  rv = nghttp3_qpack_decoder_cancel_stream(&dec, 0);
+
+  assert_int(0, ==, rv);
+  assert_size(0, ==, dec.uninterrupted_encoderlen);
+
+  nread = nghttp3_qpack_decoder_read_encoder(&dec, &b, 1);
+
+  assert_ptrdiff(1, ==, nread);
+  assert_size(1, ==, dec.uninterrupted_encoderlen);
+
+  nghttp3_qpack_decoder_free(&dec);
 }
 
 void test_nghttp3_qpack_decoder_read_request(void) {
@@ -1595,65 +1682,6 @@ void test_nghttp3_qpack_decoder_read_request(void) {
 
   nghttp3_qpack_stream_context_free(&sctx);
   nghttp3_qpack_decoder_free(&dec);
-}
-
-void test_nghttp3_qpack_encoder_read_decoder(void) {
-  const nghttp3_mem *mem = nghttp3_mem_default();
-  nghttp3_qpack_encoder enc;
-  int rv;
-  uint8_t b = 0x40; /* Stream Cancellation */
-  size_t i;
-  nghttp3_ssize nread;
-  static const nghttp3_nv nva[] = {
-    MAKE_NV("foo", "bar"),
-  };
-  nghttp3_buf pbuf, rbuf, ebuf;
-
-  /* Ensure limits */
-  nghttp3_qpack_encoder_init(&enc, 4096, NGHTTP3_TEST_MAP_SEED, mem);
-
-  for (i = 0; i < NGHTTP3_QPACK_MAX_DECODERLEN; ++i) {
-    nread = nghttp3_qpack_encoder_read_decoder(&enc, &b, 1);
-
-    assert_ptrdiff(1, ==, nread);
-    assert_size(i + 1, ==, enc.uninterrupted_decoderlen);
-  }
-
-  nread = nghttp3_qpack_encoder_read_decoder(&enc, &b, 1);
-
-  assert_ptrdiff(NGHTTP3_ERR_QPACK_DECODER_STREAM_ERROR, ==, nread);
-
-  nghttp3_qpack_encoder_free(&enc);
-
-  /* See variable cleared if one field section is encoded. */
-  nghttp3_buf_init(&pbuf);
-  nghttp3_buf_init(&rbuf);
-  nghttp3_buf_init(&ebuf);
-
-  nghttp3_qpack_encoder_init(&enc, 4096, NGHTTP3_TEST_MAP_SEED, mem);
-
-  for (i = 0; i < NGHTTP3_QPACK_MAX_DECODERLEN; ++i) {
-    nread = nghttp3_qpack_encoder_read_decoder(&enc, &b, 1);
-
-    assert_ptrdiff(1, ==, nread);
-    assert_size(i + 1, ==, enc.uninterrupted_decoderlen);
-  }
-
-  rv = nghttp3_qpack_encoder_encode(&enc, &pbuf, &rbuf, &ebuf, 0, nva,
-                                    nghttp3_arraylen(nva));
-
-  assert_int(0, ==, rv);
-  assert_size(0, ==, enc.uninterrupted_decoderlen);
-
-  nread = nghttp3_qpack_encoder_read_decoder(&enc, &b, 1);
-
-  assert_ptrdiff(1, ==, nread);
-  assert_size(1, ==, enc.uninterrupted_decoderlen);
-
-  nghttp3_qpack_encoder_free(&enc);
-  nghttp3_buf_free(&ebuf, mem);
-  nghttp3_buf_free(&rbuf, mem);
-  nghttp3_buf_free(&pbuf, mem);
 }
 
 static void *counted_malloc(size_t size, void *user_data) {
