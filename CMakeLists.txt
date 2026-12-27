@@ -25,13 +25,13 @@
 
 cmake_minimum_required(VERSION 3.20)
 # XXX using 0.1.90 instead of 0.2.0-DEV
-project(nghttp3 VERSION 1.19.90 LANGUAGES C)
+project(nghttp3 VERSION 1.20.90 LANGUAGES C)
 
 # See versioning rule:
 #  https://www.gnu.org/software/libtool/manual/html_node/Updating-version-info.html
-set(LT_CURRENT  18)
-set(LT_REVISION 1)
-set(LT_AGE      9)
+set(LT_CURRENT  19)
+set(LT_REVISION 0)
+set(LT_AGE      10)
 
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(Version)
@@ -73,6 +73,7 @@ add_custom_target(check COMMAND ${CMAKE_CTEST_COMMAND})
 # Checks for header files.
 include(CheckIncludeFile)
 check_include_file("arpa/inet.h"   HAVE_ARPA_INET_H)
+check_include_file("netinet/in.h"  HAVE_NETINET_IN_H)
 check_include_file("unistd.h"      HAVE_UNISTD_H)
 check_include_file("sys/endian.h"  HAVE_SYS_ENDIAN_H)
 check_include_file("endian.h"      HAVE_ENDIAN_H)
@@ -96,17 +97,20 @@ check_function_exists(clock_gettime HAVE_CLOCK_GETTIME)
 # Checks for symbols.
 include(CheckSymbolExists)
 if(HAVE_ENDIAN_H)
-  check_symbol_exists(be64toh "endian.h" HAVE_DECL_BE64TOH)
+  check_symbol_exists(be64toh "endian.h" HAVE_DECL_BE64TOH_IN_ENDIAN_H)
 endif()
-if(NOT HAVE_DECL_BE64TOH AND HAVE_SYS_ENDIAN_H)
-  check_symbol_exists(be64toh "sys/endian.h" HAVE_DECL_BE64TOH)
+if(NOT HAVE_DECL_BE64TOH_IN_ENDIAN_H AND HAVE_SYS_ENDIAN_H)
+  check_symbol_exists(be64toh "sys/endian.h" HAVE_DECL_BE64TOH_IN_SYS_ENDIAN_H)
+endif()
+if(HAVE_DECL_BE64TOH_IN_ENDIAN_H OR HAVE_DECL_BE64TOH_IN_SYS_ENDIAN_H)
+  set(HAVE_DECL_BE64TOH 1)
 endif()
 
 check_symbol_exists(bswap_64 "byteswap.h" HAVE_DECL_BSWAP_64)
 check_symbol_exists(QueryPerformanceCounter "windows.h;sysinfoapi.h" HAVE_QUERYPERFORMANCECOUNTER)
 check_symbol_exists(CLOCK_MONOTONIC "time.h" HAVE_DECL_CLOCK_MONOTONIC)
 
-if(${CMAKE_C_BYTE_ORDER} STREQUAL "BIG_ENDIAN")
+if(CMAKE_C_BYTE_ORDER STREQUAL "BIG_ENDIAN")
   set(WORDS_BIGENDIAN 1)
 endif()
 
